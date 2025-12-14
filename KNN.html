@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>KNN 設計師版 - 鄰居連線版</title>
+<style>
+  :root{--bg:#0f1724;--panel:#0b1220;--canvas-bg:#ffffff;--accent:#0078ff;--muted:#9aa4b2}
+  *{box-sizing:border-box}
+  body{margin:0; font-family:Inter, "Microsoft JhengHei", system-ui; background:linear-gradient(180deg,#071021 0%, var(--bg) 100%); color:#e6eef6}
+  .wrap{min-height:100vh; display:flex; align-items:center; justify-content:center; padding:30px}
+  .stage{display:flex; gap:24px; align-items:flex-start;}
+  .canvas-card{background:var(--canvas-bg); border-radius:12px; padding:14px; box-shadow:0 10px 30px rgba(2,6,23,0.6)}
+  canvas{display:block; background:#fbfdff; border-radius:8px; cursor:crosshair;}
+  .floating{width:300px; background:rgba(11,18,32,0.72); border-radius:12px; padding:14px; backdrop-filter:blur(6px); box-shadow:0 12px 30px rgba(2,6,23,0.6)}
+  h2{margin:6px 0 8px 0; font-size:18px}
+  .muted{color:var(--muted); font-size:13px}
+  button, select, input{margin:4px 0; padding:6px 10px; border:none; border-radius:6px;}
+  button{background:var(--accent); color:#fff; cursor:pointer; transition:0.2s}
+  button:hover{opacity:0.9}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="stage">
+    <div class="canvas-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong style="font-size:16px;color:#0b1220">KNN 視覺化畫布</strong>
+        <div class="muted">左鍵：新增訓練點 • 右鍵：放測試點 • Shift+左鍵：刪最近</div>
+      </div>
+      <canvas id="cv" width="700" height="700"></canvas>
+    </div>
+
+    <div class="floating">
+      <h2>控制面板</h2>
+      <label>選擇顏色：</label>
+      <select id="colorPick">
+        <option value="red">紅色</option>
+        <option value="blue">藍色</option>
+        <option value="green">綠色</option>
+      </select><br>
+      <label>距離類型：</label>
+      <select id="distanceType">
+        <option value="euclidean">歐幾里得距離</option>
+        <option value="manhattan">曼哈頓距離</option>
+      </select><br>
+      <label>K 值：</label>
+      <input type="number" id="kValue" min="1" max="10" value="3" style="width:60px"><br>
+      <button id="predictBtn">🔮 預測結果</button>
+      <button id="clearBtn" style="background:#d62828;margin-left:4px">清除畫布</button>
+      <div id="resultBox" style="margin-top:10px;font-size:14px"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas=document.getElementById('cv');
+const ctx=canvas.getContext('2d');
+const colorPick=document.getElementById('colorPick');
+const distType=document.getElementById('distanceType');
+const kInput=document.getElementById('kValue');
+const resultBox=document.getElementById('resultBox');
+const W=canvas.width,H=canvas.height,CX=W/2,CY=H/2;
+let training=[],tests=[],lines=[];
+
+function mathToCanvas(p){return {cx:CX+p.x,cy:CY-p.y}};
+function canvasToMath(x,y){return {x:x-CX,y:CY-y}};
+
+function drawGrid(){ctx.clearRect(0,0,W,H);ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);
+ctx.strokeStyle='#eee';for(let i=0;i<W;i+=50){ctx.beginPath();ctx.moveTo(i,0);ctx.lineTo(i,H);ctx.stroke();}
+for(let j=0;j<H;j+=50){ctx.beginPath();ctx.moveTo(0,j);ctx.lineTo(W,j);ctx.stroke();}
+ctx.strokeStyle='#333';ctx.beginPath();ctx.moveTo(CX,0);ctx.lineTo(CX,H);ctx.stroke();ctx.beginPath();ctx.moveTo(0,CY);ctx.lineTo(W,CY);ctx.stroke();
+for(let i=-300;i<=300;i+=150){let p=mathToCanvas({x:i,y:0});ctx.fillStyle='#555';ctx.fillText(i,p.cx+2,CY+12);}
+for(let j=-300;j<=300;j+=150){let p=mathToCanvas({x:0,y:j});ctx.fillText(j,CX+4,p.cy-4);} }
+
+function drawPoint(p,highlight=false){const c=mathToCanvas(p);ctx.beginPath();ctx.arc(c.cx,c.cy,8,0,Math.PI*2);
+  if(p.type==='train'){ctx.fillStyle=p.color;ctx.fill();ctx.strokeStyle=highlight?'#000':'#333';ctx.lineWidth=highlight?3:1;ctx.stroke();}
+  else{ctx.fillStyle='#fff';ctx.strokeStyle=p.predColor||'#000';ctx.lineWidth=2;ctx.fill();ctx.stroke();
+    if(p.predColor){ctx.fillStyle=p.predColor;ctx.font='12px sans-serif';ctx.fillText(p.predColor,c.cx+10,c.cy-10);} }
+  ctx.lineWidth=1;}
+
+function drawLines(){lines.forEach(l=>{const a=mathToCanvas(l.a),b=mathToCanvas(l.b);ctx.beginPath();ctx.moveTo(a.cx,a.cy);ctx.lineTo(b.cx,b.cy);ctx.strokeStyle=l.color;ctx.globalAlpha=0.4;ctx.lineWidth=2;ctx.stroke();ctx.globalAlpha=1;});}
+
+function redraw(){drawGrid();drawLines();training.forEach(p=>drawPoint(p,p.highlight));tests.forEach(drawPoint);}
+
+canvas.addEventListener('click',e=>{
+  const m=canvasToMath(e.offsetX,e.offsetY);
+  // check if click on test point
+  let clickedTest=null;
+  for(let t of tests){if(Math.hypot(t.x-m.x,t.y-m.y)<10){clickedTest=t;break;}}
+  if(clickedTest){showNeighbors(clickedTest);return;}
+  // else normal training control
+  if(e.shiftKey){if(training.length===0)return;let idx=-1,md=1e9;training.forEach((t,i)=>{let d=Math.hypot(t.x-m.x,t.y-m.y);if(d<md){md=d;idx=i;}});if(idx>=0){training.splice(idx,1);}redraw();return;}
+  training.push({x:m.x,y:m.y,type:'train',color:colorPick.value});redraw();
+});
+
+canvas.addEventListener('contextmenu',e=>{e.preventDefault();const m=canvasToMath(e.offsetX,e.offsetY);tests.push({x:m.x,y:m.y,type:'test'});redraw();});
+
+document.getElementById('clearBtn').addEventListener('click',()=>{training=[];tests=[];lines=[];resultBox.innerHTML='';redraw();});
+
+document.getElementById('predictBtn').addEventListener('click',()=>{
+  if(training.length===0||tests.length===0){alert('請先新增訓練點與測試點');return;}
+  const k=parseInt(kInput.value);const type=distType.value;
+  tests.forEach(t=>{
+    let dists=training.map(tr=>({color:tr.color,d:distance(t,tr,type)}));
+    dists.sort((a,b)=>a.d-b.d);
+    const kNearest=dists.slice(0,k);
+    const votes={};kNearest.forEach(n=>votes[n.color]=(votes[n.color]||0)+1);
+    let pred=Object.keys(votes).reduce((a,b)=>votes[a]>votes[b]?a:b);
+    t.predColor=pred;
+  });
+  redraw();
+  resultBox.innerHTML='<b>分類結果：</b><br>'+tests.map(t=>`(${t.x.toFixed(0)},${t.y.toFixed(0)}) → <span style="color:${t.predColor}">${t.predColor}</span>`).join('<br>');
+});
+
+function showNeighbors(t){lines=[];training.forEach(p=>p.highlight=false);
+  const k=parseInt(kInput.value);const type=distType.value;
+  let dists=training.map(tr=>({ref:tr,d:distance(t,tr,type)}));
+  dists.sort((a,b)=>a.d-b.d);
+  const kNearest=dists.slice(0,k);
+  kNearest.forEach(n=>{lines.push({a:t,b:n.ref,color:n.ref.color});n.ref.highlight=true;});
+  redraw();
+}
+
+function distance(a,b,type){if(type==='euclidean')return Math.hypot(a.x-b.x,a.y-b.y);else return Math.abs(a.x-b.x)+Math.abs(a.y-b.y);}
+
+function init(){drawGrid();}
+init();
+</script>
+</body>
+</html>
